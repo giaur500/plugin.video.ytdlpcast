@@ -731,6 +731,30 @@ msgctxt "#30341"
 msgid "Plain lines"
 msgstr "Zwykłe wiersze"
 
+msgctxt "#30342"
+msgid "Casting: YouTube changed its rules, so Kodi has a new screen. Phones linked with a TV code need linking again; those that find Kodi on the network do so by themselves."
+msgstr "Przesyłanie: YouTube zmienił zasady, Kodi ma teraz nowy ekran. Telefony połączone kodem TV trzeba połączyć ponownie; wykrycie w sieci działa samo."
+
+msgctxt "#30343"
+msgid "YouTube is blocking this network's address for a while (it asks to confirm you're not a bot). This usually passes within minutes or hours; restarting the router (a new IP address) helps sooner."
+msgstr "YouTube chwilowo blokuje adres tej sieci (sprawdzanie, czy nie jesteś botem). Zwykle mija po kilku minutach lub godzinach; szybciej pomaga restart routera (nowe IP)."
+
+msgctxt "#30344"
+msgid "New YouTube guest identity"
+msgstr "Nowa tożsamość gościa YouTube"
+
+msgctxt "#30345"
+msgid "The add-on keeps YouTube's guest cookies between plays, as a browser does. This forgets them, after asking: the next video starts as a new guest. It is not a sign-in, and nothing else changes."
+msgstr "Wtyczka trzyma ciasteczka gościa YouTube między odtworzeniami, jak przeglądarka. Ten przycisk, po pytaniu, je zapomina: następny film zacznie się jako nowy gość. To nie jest logowanie i nic innego się nie zmienia."
+
+msgctxt "#30346"
+msgid "Forget the YouTube guest session and start the next video as a new guest?"
+msgstr "Zapomnieć sesję gościa YouTube i zacząć następny film jako nowy gość?"
+
+msgctxt "#30347"
+msgid "New YouTube guest identity: the next video starts as a new guest"
+msgstr "Nowa tożsamość gościa YouTube: następny film zacznie się jako nowy gość"
+
 msgctxt "#30260"
 msgid "YouTube is still preparing this video: playback may not start. Try again in a while."
 msgstr "YouTube wciąż przygotowuje ten film: odtwarzanie może się nie rozpocząć. Spróbuj za chwilę."

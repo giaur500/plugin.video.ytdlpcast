@@ -8,6 +8,12 @@ session starts from a clean slate -- TubeCast kept the previous session's SID
 and command counter, so a re-paired phone's commands were dropped as already
 seen, and its token refresh never ran at all.
 
+Since December 2026 a screen also needs its secret: YouTube hands one out with
+a new screen id when asked to, and refuses every bind without it ("Invalid or
+missing screen id secret.", HTTP 403). Found in youtube.com/tv's own traffic by
+the authors of yt-cast-receiver#12 and tube2upnp#37. A screen saved before has
+no secret and cannot get one, so it is replaced by a new one.
+
 No xbmc import: scripts/test-cast-protocol.py drives this through a fake
 transport, scripts/cast-harness.py against YouTube itself.
 """
@@ -41,6 +47,11 @@ USER_AGENT = "plugin.video.ytdlpcast"
 # YouTube answers with refreshIntervalInMillis (13 days, the token lives 14).
 FALLBACK_REFRESH_MS = 13 * 24 * 3600 * 1000
 
+# Asked for with a new screen id: a secret, which every bind must then carry.
+ASK_FOR_SECRET = {"enable_screen_id_secret_generation": "true"}
+# YouTube's answer to a bind without the secret, or with one it does not know.
+SECRET_REFUSED = "screen id secret"
+
 
 class LoungeError(Exception):
     """YouTube answered, but not with what we asked for."""
@@ -73,18 +84,23 @@ def ssl_context():
 class Identity:
     """Who this screen is, kept in the add-on profile across restarts.
 
-    device_id is ours (a random UUID made once); screen_id and the lounge token
-    come from YouTube. TubeCast used one hard-coded device id for every install
-    in the world and a fresh screen per connection, so a phone paired with a TV
-    code was forgotten at the next restart.
+    device_id is ours (a random UUID made once); screen_id, its secret and the
+    lounge token come from YouTube. TubeCast used one hard-coded device id for
+    every install in the world and a fresh screen per connection, so a phone
+    paired with a TV code was forgotten at the next restart.
+
+    screen_secret is None for a screen saved before secrets existed, "" for one
+    YouTube gave no secret (its old answer, a bare id).
     """
 
-    FIELDS = ("device_id", "screen_id", "lounge_token", "expiration", "refresh_at", "tubecast_warned")
+    FIELDS = ("device_id", "screen_id", "screen_secret", "lounge_token", "expiration", "refresh_at",
+              "tubecast_warned")
 
     def __init__(self, path):
         self.path = path
         self.device_id = None
         self.screen_id = None
+        self.screen_secret = None
         self.lounge_token = None
         self.expiration = 0
         self.refresh_at = 0
@@ -220,10 +236,30 @@ class HttpTransport:
 
 
 def generate_screen_id(transport):
-    status, text = transport.request("GET", GENERATE_SCREEN_ID)
+    """(screen id, secret) of a new screen.
+
+    Asked for with a secret, YouTube answers {"screenId", "screenIdSecret"};
+    its old answer, a bare id, still counts, with "" for the secret.
+    """
+    status, text = transport.request("GET", GENERATE_SCREEN_ID, query=ASK_FOR_SECRET)
     if status != 200 or not text.strip():
         raise LoungeError("generate_screen_id", status, text)
-    return text.strip()
+    try:
+        answer = json.loads(text)
+    except ValueError:
+        answer = None
+    if not isinstance(answer, dict):
+        return text.strip(), ""
+    if not answer.get("screenId"):
+        raise LoungeError("generate_screen_id", status, text)
+    return answer["screenId"], answer.get("screenIdSecret") or ""
+
+
+def secret_params(identity):
+    """What every bind and pairing request carries for a screen with a secret."""
+    if not identity.screen_secret:
+        return {}
+    return {"screenIdSecret": identity.screen_secret, "enforce_screen_id_secret_validation": "true"}
 
 
 def get_lounge_token(transport, screen_id):
@@ -240,14 +276,18 @@ def get_lounge_token(transport, screen_id):
 
 def get_pairing_code(transport, identity, name):
     """A TV code for the phone ("Watch on TV" -> "Enter TV code"), as 123-456-789-012."""
-    status, text = transport.request("POST", GET_PAIRING_CODE, query={"ctx": "pair"}, form={
+    form = {
         "access_type": "permanent",
         "app": SCREEN_APP,
         "lounge_token": identity.lounge_token,
         "screen_id": identity.screen_id,
         "screen_name": name,
         "device_id": identity.device_id,
-    })
+    }
+    if identity.screen_secret:
+        # As YouTube's TV client asks: the id once more, in its own spelling, with the secret.
+        form.update(secret_params(identity), screenId=identity.screen_id)
+    status, text = transport.request("POST", GET_PAIRING_CODE, query={"ctx": "pair"}, form=form)
     code = text.strip()
     if status != 200 or not code.isdigit():
         raise LoungeError("get_pairing_code", status, text)
@@ -268,6 +308,10 @@ class LoungeSession:
         self.transport = transport or HttpTransport()
         self._lock = threading.Lock()
         self._stream = None
+        # Set when the screen had to be replaced for a new one: phones linked
+        # with a TV code no longer find it. cast_kodi tells the user once.
+        self.screen_replaced = False
+        self._secret_refused_at = None  # a new screen for a refused secret, at most hourly
         self._reset()
 
     def _reset(self):
@@ -284,7 +328,7 @@ class LoungeSession:
         return self.sid is not None
 
     def _common(self):
-        return {
+        return dict({
             "device": "LOUNGE_SCREEN",
             "id": self.identity.device_id,
             "name": self.name,
@@ -297,16 +341,28 @@ class LoungeSession:
             "v": "2",
             "zx": uuid.uuid4().hex[:12],
             "t": "1",
-        }
+        }, **secret_params(self.identity))
+
+    def _new_screen(self):
+        identity = self.identity
+        identity.screen_id, identity.screen_secret = generate_screen_id(self.transport)
+        log.info("new screen %s%s", mask(identity.screen_id),
+                 " with its secret" if identity.screen_secret else ", YouTube gave no secret")
 
     def ensure_token(self, force=False):
         identity = self.identity
+        if identity.screen_id and identity.screen_secret is None:
+            # Saved before December 2026: YouTube refuses to bind a screen
+            # without its secret, and hands one out only with a new screen.
+            log.log(diag.NOTICE, "screen %s has no secret, which YouTube now requires: replacing it",
+                    mask(identity.screen_id))
+            identity.screen_id = None
+            self.screen_replaced = True
         if not force and not identity.token_due() and identity.screen_id:
             return
         stored = identity.screen_id
         if not stored:
-            identity.screen_id = generate_screen_id(self.transport)
-            log.info("new screen %s", mask(identity.screen_id))
+            self._new_screen()
         try:
             token = get_lounge_token(self.transport, identity.screen_id)
         except LoungeError as error:
@@ -314,8 +370,7 @@ class LoungeSession:
                 raise
             # A screen YouTube no longer knows: start over with a new one.
             log.warning("stored screen %s rejected (%s), creating a new one", mask(stored), error)
-            identity.screen_id = generate_screen_id(self.transport)
-            log.info("new screen %s", mask(identity.screen_id))
+            self._new_screen()
             token = get_lounge_token(self.transport, identity.screen_id)
         now_ms = int(time.time() * 1000)
         identity.lounge_token = token["loungeToken"]
@@ -335,7 +390,16 @@ class LoungeSession:
         self._reset()
         self.ensure_token(force=force_token)
         status, text = self._bind()
-        if status != 200 and 400 <= status < 500 and not force_token:
+        if status == 403 and SECRET_REFUSED in text.lower() and self._may_replace_for_secret():
+            # The secret refused, or a screen YouTube gave none: a new token
+            # would not help, only a new screen comes with a valid secret.
+            log.warning("bind refused (HTTP 403, %s), replacing screen %s", SECRET_REFUSED,
+                        mask(self.identity.screen_id))
+            self.identity.screen_id = None
+            self.screen_replaced = True
+            self.ensure_token(force=True)
+            status, text = self._bind()
+        elif status != 200 and 400 <= status < 500 and not force_token:
             # Typically a token YouTube has already retired: get a new one once.
             log.warning("bind refused (HTTP %s), renewing the lounge token", status)
             self.ensure_token(force=True)
@@ -347,6 +411,15 @@ class LoungeSession:
             raise LoungeError("bind (no session id in the answer)", status, text)
         log.info("session established (SID %s) as \"%s\"", mask(self.sid), self.name)
         return commands
+
+    def _may_replace_for_secret(self, now=None):
+        """Whether a refused secret may cost a new screen: once, then once an hour at most --
+        should YouTube refuse fresh secrets too, a new screen every retry helps nobody."""
+        now = now if now is not None else time.monotonic()
+        if self._secret_refused_at is not None and now - self._secret_refused_at < 3600:
+            return False
+        self._secret_refused_at = now
+        return True
 
     def _bind(self):
         with self._lock:
@@ -424,14 +497,14 @@ class LoungeSession:
 
     def register_pairing_code(self, code):
         """Link a phone that found us by DIAL: it hands over a code, we tell YouTube."""
-        status, text = self.transport.request("POST", REGISTER_PAIRING_CODE, form={
+        status, text = self.transport.request("POST", REGISTER_PAIRING_CODE, form=dict({
             "access_type": "permanent",
             "app": SCREEN_APP,
             "pairing_code": code,
             "screen_id": self.identity.screen_id,
             "screen_name": self.name,
             "device_id": self.identity.device_id,
-        })
+        }, **secret_params(self.identity)))
         if status != 200:
             raise LoungeError("register_pairing_code", status, text)
         log.info("pairing code %s registered for screen %s", code, mask(self.identity.screen_id))

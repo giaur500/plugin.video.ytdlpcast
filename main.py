@@ -12,7 +12,7 @@ As an action, run with RunPlugin:
                                             video or a whole playlist -- in Kodi's
                                             video playlist and play it
     ?action=update_ytdlp, ?action=pair,     settings buttons
-    ?action=web_new_pin
+    ?action=web_new_pin, ?action=new_guest
 
 Without anything to play it opens the settings.
 """
@@ -46,6 +46,11 @@ STARTED = time.monotonic()
 # play_url extracts a single video before queueing it; the queued item reuses
 # that extraction instead of repeating it seconds later.
 CACHE_SECONDS = 300
+# YouTube's "confirm you're not a bot" comes and goes within minutes on the same
+# address: one more try this long after, with a second client (extract).
+BOT_RETRY_SECONDS = 5
+BOT_RETRY_CLIENTS = ("visionos", "ios_producer")
+BOT_CHECK_MESSAGE = 30343
 
 resolve_log = diag.logger("resolve")
 ytdlp_log = diag.logger("ytdlp")
@@ -127,12 +132,97 @@ def cached_info(url):
     return entry["info"] if time.time() - entry.get("at", 0) <= CACHE_SECONDS else None
 
 
+def guest_cookies():
+    """The file YouTube's guest cookies live in between plays, always.
+
+    A new guest at every play is what a bot looks like from one address; a
+    browser keeps its cookies, and so does the add-on, from the first play on.
+    Account cookies never belong here: with them yt-dlp moves to clients that
+    need a JavaScript runtime, so a file that has any is replaced by a new
+    guest. A guest's start is noted beside the file, for the log.
+    """
+    path = paths.youtube_cookies_file()
+    account = resolver.account_cookies(path)
+    if account:
+        log("the YouTube guest session file holds account cookies ({}); replaced by a new guest".format(
+            ", ".join(sorted(set(account)))), xbmc.LOGWARNING)
+        forget_guest(path)
+    if not os.path.exists(path):
+        try:
+            with open(path + ".since", "w", encoding="utf-8") as handle:
+                handle.write(str(int(time.time())))
+        except OSError:
+            pass
+    return path
+
+
+def forget_guest(path):
+    """Drop the kept guest session: the next play starts as a new guest."""
+    for name in (path, path + ".since"):
+        try:
+            os.remove(name)
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            log("could not remove {}: {}".format(name, error), xbmc.LOGWARNING)
+
+
+def new_guest():
+    """Settings button: a new YouTube guest identity, once the user confirms it."""
+    if not xbmcgui.Dialog().yesno(ADDON_NAME, ADDON.getLocalizedString(30346)):
+        return
+    path = paths.youtube_cookies_file()
+    age = guest_age(path)
+    forget_guest(path)
+    log("YouTube guest session ({}) dropped on request: the next video starts as a new guest".format(age))
+    xbmcgui.Dialog().notification(ADDON_NAME, ADDON.getLocalizedString(30347), xbmcgui.NOTIFICATION_INFO, 5000)
+
+
+def guest_age(path):
+    """"kept 3.2 h" or "new": how long this guest session has been kept, for the log."""
+    try:
+        with open(path + ".since", encoding="utf-8") as handle:
+            since = int(handle.read().strip())
+    except (OSError, ValueError):
+        return "new"
+    return "new" if not os.path.exists(path) else "kept {:.1f} h".format((time.time() - since) / 3600)
+
+
+def fail_extraction(error):
+    """fail() for an extraction yt-dlp gave up on: YouTube's bot check in the
+    user's language, anything else as yt-dlp put it."""
+    if resolver.is_bot_check(error):
+        return fail(BOT_CHECK_MESSAGE)
+    return fail(30011, resolver.short_error(error))
+
+
 def extract(url, switches, flat_playlists=False):
-    """yt-dlp's info for url, timed and logged. Raises whatever yt-dlp raises."""
+    """yt-dlp's info for url, timed and logged. Raises whatever yt-dlp raises.
+
+    YouTube's guest cookies are kept between plays (guest_cookies). Its
+    "confirm you're not a bot" gets one more try BOT_RETRY_SECONDS later, with
+    the same guest session and a second client: on the same address it often
+    passes again within minutes (yt-dlp #18146).
+    """
     started = time.monotonic()
     verbose = switches.get(diag.ALL) or switches.get("diag_ytdlp_verbose")
+    cookies = guest_cookies()
+    age = guest_age(cookies)
+    resolve_log.info("YouTube guest session: %s", age)
     try:
-        info = resolver.extract(url, logger=YtdlpLog(), verbose=verbose, flat_playlists=flat_playlists)
+        try:
+            info = resolver.extract(url, logger=YtdlpLog(), verbose=verbose, flat_playlists=flat_playlists,
+                                    cookiefile=cookies)
+        except Exception as error:
+            if not resolver.is_bot_check(error):
+                raise
+            log("YouTube asked to confirm this is not a bot (guest session {}); one more try in {} s, clients "
+                "{}".format(age, BOT_RETRY_SECONDS, ", ".join(BOT_RETRY_CLIENTS)), xbmc.LOGWARNING)
+            if xbmc.Monitor().waitForAbort(BOT_RETRY_SECONDS):
+                raise
+            info = resolver.extract(url, logger=YtdlpLog(), verbose=verbose, flat_playlists=flat_playlists,
+                                    cookiefile=cookies, player_clients=BOT_RETRY_CLIENTS)
+            log("the second try passed YouTube's bot check")
     except Exception as error:
         from yt_dlp.utils import YoutubeDLError
         # yt-dlp's own errors say what went wrong; anything else is a bug
@@ -263,7 +353,7 @@ def resolve_item(params, switches):
                 url = entries[0][0]
                 info = extract(url, switches)
         except Exception as error:  # noqa: BLE001 - any extractor failure is the same to us
-            return fail(30011, resolver.short_error(error))
+            return fail_extraction(error)
 
     stream, headers, kind = pick_stream(info)
     if not kind:
@@ -379,7 +469,7 @@ def play_url(params, switches):
     try:
         info = extract(url, switches, flat_playlists=True)
     except Exception as error:  # noqa: BLE001 - reported to the web page and on screen
-        return fail(30011, resolver.short_error(error))
+        return fail_extraction(error)
 
     if resolver.is_playlist(info):
         entries = resolver.playlist_entries(info)
@@ -428,6 +518,8 @@ def main():
         return cast_kodi.pair_with_tv_code()
     if action == "play_url":
         return play_url(params, switches)
+    if action == "new_guest":
+        return new_guest()
     if action == "web_new_pin":
         state = web_kodi.new_pin()
         log("web interface: new PIN set; every browser has to enter it again")

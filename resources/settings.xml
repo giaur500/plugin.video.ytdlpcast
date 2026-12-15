@@ -393,6 +393,13 @@
                         <close>true</close>
                     </control>
                 </setting>
+                <setting id="youtube_new_guest" type="action" label="30344" help="30345">
+                    <level>0</level>
+                    <data>RunPlugin(plugin://plugin.video.ytdlpcast/?action=new_guest)</data>
+                    <control type="button" format="action">
+                        <close>true</close>
+                    </control>
+                </setting>
             </group>
         </category>
         <category id="playback" label="30100">

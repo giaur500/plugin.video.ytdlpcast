@@ -37,6 +37,11 @@ Kodi becomes a "Watch on TV" device, the same way smart TVs without Chromecast b
    (`nowPlaying`), not only once it plays: resolving a fresh video can take ten seconds and more.
 
 Kodi keeps the same screen identity across restarts, so a phone linked once stays linked.
+Since December 2026 YouTube also wants the screen's secret: it hands one out with a new
+screen id (`generate_screen_id?enable_screen_id_secret_generation=true`) and refuses every
+bind without it (`Invalid or missing screen id secret.`, HTTP 403). A screen saved before has
+no secret and cannot get one, so 2.8.0 replaces it once and says so on screen: phones that find
+Kodi on the network carry on, phones linked with a TV code need linking again.
 While casting is on, Kodi therefore holds one long-lived HTTPS connection to youtube.com.
 
 Each video the phone sends is played through `plugin://plugin.video.ytdlpcast/?video_id=…`,
@@ -154,6 +159,29 @@ live with:
 * **yt-dlp's own format test is switched off** (`check_formats`). It tries one format of a fresh
   video, in a temporary file, for yt-dlp's own choice; InputStream Adaptive gets the whole
   manifest whatever the answer, and neither case above ever reaches it.
+
+## "Sign in to confirm you're not a bot"
+
+Now and then YouTube answers a video with *Sign in to confirm you're not a bot*. It restricts the
+address, not the add-on: every client gets it, the YouTube app included, and on the same address
+it passes again within minutes or hours (yt-dlp #18146, #10128). The add-on does two things:
+
+* **It keeps YouTube's guest cookies between plays**, in `youtube-guest-cookies.txt` in its data
+  directory, the way a browser keeps them. Before, every play was a new guest, which is what a
+  bot looks like from one address. Only a guest's cookies: with an account's (`LOGIN_INFO`,
+  `SAPISID`…) yt-dlp would switch to clients that need a JavaScript runtime, so a file that has
+  any is replaced by a new guest. The log notes the guest session's age (`resolve:`).
+  *Settings → yt-dlp → New YouTube guest identity* forgets the session, after asking: the next
+  video starts as a new guest.
+* **A refusal gets one more try** five seconds later, with the same guest session and a second
+  client (`ios_producer` next to `visionos`). If that is refused too, the screen says so in
+  Kodi's language and suggests waiting, or restarting the router for a new IP address. Every
+  refusal is a warning line in the log, so how often it happens can be counted.
+
+Considered and left out: signing in with an account (yt-dlp needs a JavaScript runtime for every
+client that takes account cookies, and Google may block the account), PO tokens (they do not
+help when every client is refused), a proxy (YouTube binds the media URLs to the address that
+asked, so the whole stream would have to go through it).
 
 ## Requirements
 

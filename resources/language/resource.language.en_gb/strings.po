@@ -736,6 +736,30 @@ msgctxt "#30341"
 msgid "Plain lines"
 msgstr ""
 
+msgctxt "#30342"
+msgid "Casting: YouTube changed its rules, so Kodi has a new screen. Phones linked with a TV code need linking again; those that find Kodi on the network do so by themselves."
+msgstr ""
+
+msgctxt "#30343"
+msgid "YouTube is blocking this network's address for a while (it asks to confirm you're not a bot). This usually passes within minutes or hours; restarting the router (a new IP address) helps sooner."
+msgstr ""
+
+msgctxt "#30344"
+msgid "New YouTube guest identity"
+msgstr ""
+
+msgctxt "#30345"
+msgid "The add-on keeps YouTube's guest cookies between plays, as a browser does. This forgets them, after asking: the next video starts as a new guest. It is not a sign-in, and nothing else changes."
+msgstr ""
+
+msgctxt "#30346"
+msgid "Forget the YouTube guest session and start the next video as a new guest?"
+msgstr ""
+
+msgctxt "#30347"
+msgid "New YouTube guest identity: the next video starts as a new guest"
+msgstr ""
+
 msgctxt "#30260"
 msgid "YouTube is still preparing this video: playback may not start. Try again in a while."
 msgstr ""

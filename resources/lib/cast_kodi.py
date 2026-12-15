@@ -264,6 +264,11 @@ class CastController(threading.Thread):
             elif kind == "online":
                 HOME.setProperty(PROP_ONLINE, "1" if event[1] else "")
                 log.log(diag.NOTICE, "screen %s", "online at YouTube" if event[1] else "offline")
+                if event[1] and receiver.session.screen_replaced:
+                    # A new screen: phones that found Kodi on the network do so
+                    # again by themselves, those linked with a TV code do not.
+                    receiver.session.screen_replaced = False
+                    notify(string(30342), xbmcgui.NOTIFICATION_WARNING, 10000)
             elif kind == "started":
                 receiver.on_started(playback.resolution(consume=True) == "ok")
             elif kind == "paused":

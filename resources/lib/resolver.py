@@ -37,6 +37,39 @@ def short_error(error):
     return re.sub(r"^ERROR:\s*", "", text)[:200]
 
 
+# YouTube refusing this address for a while -- every client alike, then not
+# (yt-dlp #18146, #10128): "Sign in to confirm you're not a bot".
+_BOT_CHECK = re.compile(r"confirm you.re not a bot", re.IGNORECASE)
+
+
+def is_bot_check(error):
+    return bool(_BOT_CHECK.search(str(error)))
+
+
+# YouTube cookies that only an account has. With any of them yt-dlp takes
+# itself for signed in (is_authenticated) and moves to clients that need a
+# JavaScript runtime -- which Kodi does not have. A guest session has none.
+_ACCOUNT_COOKIES = re.compile(r"^(LOGIN_INFO|SIDCC|SID|HSID|SSID|APISID|SAPISID|__Secure-\d?P(?:API)?SID\w*)$")
+
+
+def account_cookies(path):
+    """Names of account cookies in a cookies.txt file (Netscape format), [] if none or no file."""
+    found = []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                if line.startswith("#HttpOnly_"):
+                    line = line[len("#HttpOnly_"):]
+                elif line.startswith("#") or not line.strip():
+                    continue
+                fields = line.rstrip("\n").split("\t")
+                if len(fields) >= 7 and _ACCOUNT_COOKIES.match(fields[5]):
+                    found.append(fields[5])
+    except OSError:
+        pass
+    return found
+
+
 def watch_url(video_id):
     return "https://www.youtube.com/watch?v={}".format(video_id)
 
@@ -63,7 +96,7 @@ def playlist_entries(info):
     return entries
 
 
-def extract(url, logger=None, verbose=False, flat_playlists=False):
+def extract(url, logger=None, verbose=False, flat_playlists=False, cookiefile=None, player_clients=None):
     """yt-dlp's info dict for url.
 
     logger, when given, receives yt-dlp's messages (debug/warning/error, as
@@ -72,6 +105,9 @@ def extract(url, logger=None, verbose=False, flat_playlists=False):
     flat_playlists lists a playlist's entries without resolving each of them
     (they are resolved one by one as Kodi reaches them); a single video is
     extracted in full either way.
+    cookiefile keeps the session's cookies across calls, read before and
+    written back after (yt-dlp does both); without one every call is a new
+    guest. player_clients replaces yt-dlp's choice of YouTube clients.
     """
     # Imported here, not at module level: the plugin first puts the right yt-dlp
     # on sys.path (ytdlp_loader.activate), and only then may it be imported.
@@ -95,6 +131,10 @@ def extract(url, logger=None, verbose=False, flat_playlists=False):
     if flat_playlists:
         options["extract_flat"] = "in_playlist"
         options["playlistend"] = PLAYLIST_LIMIT
+    if cookiefile:
+        options["cookiefile"] = cookiefile
+    if player_clients:
+        options["extractor_args"] = {"youtube": {"player_client": list(player_clients)}}
     with YoutubeDL(options) as ydl:
         info = ydl.extract_info(url, download=False)
         _drop_fragments(info)

@@ -61,3 +61,10 @@ def cast_state_file():
     profile = xbmcvfs.translatePath(xbmcaddon.Addon().getAddonInfo("profile"))
     xbmcvfs.mkdirs(profile)
     return os.path.join(profile, "cast.json")
+
+
+def youtube_cookies_file():
+    """YouTube's guest cookies, kept across plays like a browser keeps them (main.guest_cookies)."""
+    profile = xbmcvfs.translatePath(xbmcaddon.Addon().getAddonInfo("profile"))
+    xbmcvfs.mkdirs(profile)
+    return os.path.join(profile, "youtube-guest-cookies.txt")
