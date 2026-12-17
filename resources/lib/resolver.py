@@ -215,16 +215,21 @@ def pick_progressive(info):
     nothing else -- and often say little about it: Facebook's "sd" and "hd" are
     MP4 files with no codec or height in the metadata, archive.org's likewise.
     A format is skipped only when it is known to lack a track; then known
-    codecs beat unknown ones, height beats nothing, a container Kodi plays well
-    beats the rest, and where nothing tells them apart (Facebook) the format
-    yt-dlp itself chose wins.
+    codecs beat unknown ones, height beats nothing, the site's own quality mark
+    as yt-dlp passes it on comes next (Facebook's "hd" over its "sd": they tie
+    on everything else, and yt-dlp's own choice is now a pair of separate
+    tracks, neither of them), then a container Kodi plays well, then the format
+    yt-dlp itself chose.
     """
     chosen = info.get("format_id")
 
     def rank(fmt):
         known = fmt.get("vcodec") not in (None, "none") and fmt.get("acodec") not in (None, "none")
         container = (fmt.get("ext") or "").lower()
-        return (known, fmt.get("height") or 0, container in _CONTAINERS, fmt.get("format_id") == chosen,
+        quality = fmt.get("quality")
+        # yt-dlp's own default for a format without one.
+        quality = quality if isinstance(quality, (int, float)) else -1
+        return (known, fmt.get("height") or 0, quality, container in _CONTAINERS, fmt.get("format_id") == chosen,
                 fmt.get("tbr") or 0)
 
     candidates = [
@@ -397,9 +402,11 @@ def _parse(text):
 
 
 def _height(attrs):
-    resolution = attrs.get("RESOLUTION", "")
-    _, _, height = resolution.partition("x")
-    return int(height) if height.isdigit() else 0
+    """A variant's "p": the shorter side of RESOLUTION, so a portrait 1080x1920
+    (a Short, a Reel) is 1080p, as its landscape twin would be."""
+    width, _, height = attrs.get("RESOLUTION", "").partition("x")
+    sides = [int(side) for side in (width, height) if side.isdigit()]
+    return min(sides) if sides else 0
 
 
 def _codecs(attrs):
@@ -781,21 +788,22 @@ def _is_original(fmt):
     return preference > 0 or (preference == 0 and "original" in note)
 
 
-def build_fmp4_audio_playlist(audio_url, init_range, segments):
-    """An fMP4 byte-range HLS media playlist for a single remote audio file.
+def build_fmp4_playlist(url, init_range, segments):
+    """An fMP4 byte-range HLS media playlist for a single remote file: YouTube's
+    audio, or one of Facebook's separate picture and sound files.
 
     init_range is (0, end); segments is [(start, size, duration), ...] from
     mp4index.parse_sidx. Every segment and the init map point at the one
-    absolute audio_url with its own BYTERANGE -- InputStream Adaptive issues
+    absolute url with its own BYTERANGE -- InputStream Adaptive issues
     range requests against it, with the stream headers the plugin sets.
     """
     lines = []
     for start, size, duration in segments:
         lines.append("#EXTINF:{:.3f},".format(duration))
         lines.append("#EXT-X-BYTERANGE:{}@{}".format(size, start))
-        lines.append(audio_url)
+        lines.append(url)
     target = max((int(duration) + 1 for _, _, duration in segments), default=10)
-    return _fmp4_playlist(audio_url, init_range, target, lines)
+    return _fmp4_playlist(url, init_range, target, lines)
 
 
 def _fmp4_playlist(map_url, init_range, target, lines):
@@ -851,14 +859,15 @@ def build_fragment_playlist(url, init_range, duration, target, first=0):
     return _fmp4_playlist(fragment_url(url, first), init_range, target, lines)
 
 
-def build_fragment_master(variants, audio_uri, language):
-    """A master playlist from [(format, media playlist URI)] and the fMP4 audio playlist."""
+def build_fragment_master(variants, audio_uri, language, audio_codec="mp4a.40.2"):
+    """A master playlist from [(format, media playlist URI)] and the fMP4 audio playlist,
+    whose codec is audio_codec (YouTube's AAC-LC unless told otherwise)."""
     lines = ["#EXTM3U", "#EXT-X-INDEPENDENT-SEGMENTS"]
     for fmt, uri in variants:
         attributes = ["BANDWIDTH={}".format(int((fmt.get("tbr") or 1) * 1000))]
         if fmt.get("width") and fmt.get("height"):
             attributes.append("RESOLUTION={}x{}".format(fmt["width"], fmt["height"]))
-        attributes.append('CODECS="{},mp4a.40.2"'.format(fmt["vcodec"]))
+        attributes.append('CODECS="{},{}"'.format(fmt["vcodec"], audio_codec))
         attributes.append('AUDIO="{}"'.format(AUDIO_GROUP_ID))
         lines.append("#EXT-X-STREAM-INF:" + ",".join(attributes))
         lines.append(uri)
@@ -906,3 +915,44 @@ def swap_audio_to_fmp4(master, audio_playlist_uri, language=None):
     if master.endswith("\n"):
         text += "\n"
     return text
+
+
+# ---------------------------------------------------------------------------
+# Picture and sound as separate files
+#
+# Facebook's single files stop at 720p ("hd"); its Full HD comes only as
+# separate picture and sound: yt-dlp's formats from the DASH manifest in the
+# page, each one whole fMP4 file with ftyp, moov and sidx at the start (no
+# manifest of their own: the dash_mpd_debug.mpd address yt-dlp names answers
+# with a web page). stream_prep indexes them as YouTube's audio and hands
+# InputStream Adaptive a byte-range HLS master on loopback.
+# ---------------------------------------------------------------------------
+
+def separate_tracks(info, allow_av1=False, video_codec=VIDEO_AUTO):
+    """(videos, audio): the video-only files and the best audio-only file, or ([], None).
+
+    Only videos this device was declared able to play count: AV1 when
+    allow_av1 (no hardware decoder on many boxes, and Facebook sends some
+    videos in Full HD only so), and the Video codec choice. With none left the
+    single file plays instead. YouTube never comes here: it has HLS.
+    """
+    if is_youtube(info):
+        return [], None
+    prefix = _VIDEO_PREFIX.get(video_codec)
+
+    def whole_file(fmt):
+        return (fmt.get("protocol") in ("https", "http") and fmt.get("url")
+                and (fmt.get("container") or "").endswith("_dash"))
+
+    def playable(vcodec):
+        if vcodec.startswith("av01") and not allow_av1:
+            return False
+        return not prefix or vcodec.startswith(prefix)
+
+    files = [fmt for fmt in info.get("formats") or () if whole_file(fmt)]
+    audios = [fmt for fmt in files if fmt.get("vcodec") == "none" and fmt.get("acodec") not in (None, "none")]
+    videos = [fmt for fmt in files if fmt.get("acodec") == "none" and fmt.get("vcodec") not in (None, "none")
+              and fmt.get("height") and playable(fmt["vcodec"])]
+    if not videos or not audios:
+        return [], None
+    return videos, max(audios, key=lambda fmt: fmt.get("abr") or fmt.get("tbr") or 0)

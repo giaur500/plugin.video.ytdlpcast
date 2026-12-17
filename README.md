@@ -98,23 +98,31 @@ yt-dlp extracts from well over a thousand sites. What the add-on does with the r
 
 1. an **HLS** manifest goes to InputStream Adaptive;
 2. else a **DASH** manifest does;
-3. else the best **single file** with picture and sound plays in Kodi's own player — with
+3. else **separate picture and sound files** — Facebook's Full HD — go to it as an HLS master
+   the add-on builds. Each file is fMP4 with its index (`sidx`) at the start, so one range
+   request per file gives every segment, written as a byte-range playlist and served from
+   `127.0.0.1`. AV1 files count only with *Allow AV1* on. With no file left, InputStream
+   Adaptive disabled or a file that cannot be read, the single file below plays instead;
+4. else the best **single file** with picture and sound plays in Kodi's own player — with
    the headers and cookies yt-dlp used, and seekable when the server allows ranges. Formats
-   whose codecs yt-dlp does not know are allowed: Facebook and archive.org report none;
-4. else, for sites with no video at all, the best **audio** file.
+   whose codecs yt-dlp does not know are allowed: Facebook and archive.org report none, and
+   then the site's quality mark as yt-dlp passes it on decides (Facebook's "hd" over "sd");
+5. else, for sites with no video at all, the best **audio** file.
 
 **The manifest is rewritten for YouTube only.** Every rewriting step answers a YouTube quirk —
 packed audio silent until the first seek, two duplicate audio groups, no default track,
 machine-dubbed tracks. Other sites' manifests have none of these and play exactly as
-published; the *Picture & sound* settings say so.
+published; the *Picture & sound* settings say so. Facebook's Full HD has no manifest to
+rewrite: the one the add-on builds follows *Maximum resolution*, *Video codec* and *Quality
+selection* as YouTube's does.
 
-Checked on 2026-10-08:
+Checked on 2026-10-08, Facebook again on 2026-12-17:
 
 | site | how it plays |
 |---|---|
 | YouTube | HLS, rewritten per *Picture & sound* |
 | Dailymotion | HLS as published |
-| Facebook (public videos) | the "hd" file, 720p, picture and sound in one MP4; some links fail inside yt-dlp ("Cannot parse data") |
+| Facebook (public videos) | separate picture and sound up to 1080p (VP9; some videos AV1 only), as an HLS master the add-on builds — no login needed. Otherwise the "hd" file: 720p H.264, picture and sound in one MP4 (its "sd" is 360p). Some links fail inside yt-dlp ("Cannot parse data") |
 | archive.org | the largest file (e.g. AVI 720p), with the site's cookies |
 | Vimeo | needs an account — yt-dlp says so, and the web page shows it |
 
@@ -358,16 +366,23 @@ version 1.1.0's bug).
 Whenever the rewrite cannot be delivered — switched off, server not running, manifest fetch
 failed, nothing changed — the add-on hands over YouTube's original URL, exactly as 1.0 did.
 
-### Picture & sound (YouTube only)
+### Picture & sound (YouTube, Facebook)
 
 * **Rewrite the manifest** — on by default; the master switch for everything below. Off means
   YouTube's manifest untouched, no local server involved.
 * **Maximum resolution** — *No limit* (default), 2160p, 1440p, 1080p, 720p, 480p. Variants
-  above the limit are removed; within it InputStream Adaptive still adapts.
+  above the limit are removed; within it InputStream Adaptive still adapts. A portrait video
+  counts by its shorter side: a 1080x1920 Short or Reel is 1080p.
 * **Video codec** — *Auto* (default), *H.264 only*, *VP9 only*. YouTube offers both codecs up
   to 1080p and VP9 alone above it, so *H.264 only* caps playback at 1080p, and *VP9 only* needs
   hardware VP9 decoding. A choice that would leave nothing to play is ignored rather than
-  obeyed.
+  obeyed. Facebook's Full HD is VP9 or AV1, so with *H.264 only* Facebook plays its 720p
+  H.264 file.
+* **Allow AV1** — off by default. Facebook sends some videos in Full HD only as AV1, which many
+  boxes cannot decode in hardware (the S905X3 among them; decoded in software, Full HD is likely
+  to stutter). Off, those videos play as Facebook's 720p H.264 file; turn it on only on a device
+  with a hardware AV1 decoder. It does not depend on the switch above. YouTube's streams have
+  no AV1.
 * **Quality selection** — *Adaptive* (default) keeps every allowed variant and lets
   InputStream Adaptive switch by measured bandwidth. *Best available* keeps only the tallest,
   highest-bitrate variant that passed the codec and resolution settings, so playback starts

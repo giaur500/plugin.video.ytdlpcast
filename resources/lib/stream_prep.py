@@ -6,7 +6,9 @@ settings, its packed audio swapped for the fMP4 track, both served to
 InputStream Adaptive from the service's loopback server (manifest_server).
 A fresh video is checked first: when the server YouTube names is not delivering
 yet, the media comes through the next one. A live stream that has just ended
-has no manifest at all, so one is built from its fragments.
+has no manifest at all, so one is built from its fragments. Facebook's Full
+HD comes as separate picture and sound files, with no manifest either: one is
+built from the index (sidx) at the head of each file.
 For every site: one of the uploader's subtitle tracks -- in the language the
 settings ask for -- as a local file Kodi labels by name. YouTube's automatic
 captions come as json3 and are drawn as YouTube's player draws them
@@ -46,6 +48,8 @@ WORKERS = 8
 
 # What pick_stream calls a live stream that has just ended (resolver.post_live_video).
 POST_LIVE = "post-live"
+# What pick_stream calls picture and sound as separate whole files (resolver.separate_tracks).
+SEPARATE = "DASH files"
 
 # How long a fresh video's segment may take to answer. A server that has them
 # answers in a fraction of a second; one that has not holds the request for
@@ -74,8 +78,9 @@ def prepare(addon, info, stream, headers, kind, video_id):
     requests this takes -- the manifest, the audio file's head, the subtitles
     -- do not depend on each other, so they run at once and playback waits for
     the slowest instead of their sum. All of them are finished when this
-    returns: nothing may outlive the plugin call. url is None only for a live
-    stream that has just ended and whose playlists could not be built.
+    returns: nothing may outlive the plugin call. url is None only when the
+    playlists of a live stream that has just ended, or of separate picture and
+    sound files, could not be built.
     """
     name = safe_name(video_id)
     # The manifest rewrite answers YouTube's quirks (packed audio silent at the
@@ -91,6 +96,9 @@ def prepare(addon, info, stream, headers, kind, video_id):
         served_locally = False
         if kind == POST_LIVE:
             stream = _build_post_live(addon, pool, info, headers, name)
+            served_locally = bool(stream)
+        elif kind == SEPARATE:
+            stream = _build_separate(addon, pool, info, name)
             served_locally = bool(stream)
         elif job:
             stream, served_locally = _finish_rewrite(addon, pool, job, stream, name)
@@ -429,6 +437,110 @@ def _fragment_inits(pool, tracks, number):
     return dict(pool.map(init_of, tracks))
 
 
+def separate_tracks(addon, info):
+    """resolver.separate_tracks under this device's settings: AV1 only when allowed, and the
+    Video codec choice while the Picture & sound settings are on (rewrite_manifest)."""
+    rules = addon.getSettingBool("rewrite_manifest")
+    return resolver.separate_tracks(info, addon.getSettingBool("allow_av1"),
+                                    addon.getSettingInt("video_codec") if rules else resolver.VIDEO_AUTO)
+
+
+def _built_rules(addon):
+    """(max_height, quality_mode) for a master the plugin builds itself: the Picture & sound
+    settings while they are on, else every variant -- one only, should the plugin's own
+    server be serving it (see _quality)."""
+    if addon.getSettingBool("rewrite_manifest"):
+        return addon.getSettingInt("max_height"), _quality(addon, local_playlists=True)
+    return 0, resolver.QUALITY_BEST if _standby is not None else resolver.QUALITY_ADAPTIVE
+
+
+def _index_file(track):
+    """(url, (init range, segments)) of a whole fMP4 file from its head; (url, None) when it cannot be read."""
+    url, headers = track
+    try:
+        head = fetch_head(url, headers, timeout=PROBE_SECONDS)
+        try:
+            segments = mp4index.parse_sidx(head)
+        except ValueError:
+            # A long video's index can outgrow the usual head: then read on to its end, once.
+            end = mp4index.sidx_end(head)
+            if not end or end <= len(head):
+                raise
+            head = fetch_head(url, headers, length=end - 1, timeout=PROBE_SECONDS)
+            segments = mp4index.parse_sidx(head)
+        return url, (mp4index.init_range(head), segments)
+    except (urllib.error.URLError, OSError, ValueError, struct.error) as error:
+        manifest_log.info("a file cannot be indexed: %s: %s", type(error).__name__, error)
+        return url, None
+
+
+def _build_separate(addon, pool, info, name):
+    """An HLS master on loopback over separate picture and sound files (Facebook's Full HD); its URL, or None.
+
+    Every file starts with ftyp, moov and sidx, so its head gives the init
+    range and every segment: one byte-range media playlist per video file the
+    settings keep, one for the sound. None -- the caller then plays the single
+    file -- when the sound or every video file cannot be indexed.
+    """
+    videos, audio = separate_tracks(addon, info)
+    if not videos:
+        return None
+    offered = len(videos)
+    base_url = server_base_url(addon)
+    if not server_alive(base_url):
+        base_url = _start_standby(base_url)
+        if not base_url:
+            return None
+
+    def uri(fmt):
+        return "{}/{}.{}.m3u8".format(base_url, name, safe_name(fmt["format_id"]))
+
+    audio_name = name + ".audio.m3u8"
+    audio_uri = "{}/{}".format(base_url, audio_name)
+    audio_codec = audio.get("acodec") or "mp4a.40.2"
+    language = audio.get("language")
+    # What the settings keep is all that gets asked for.
+    max_height, quality = _built_rules(addon)
+    draft, _ = resolver.filter_manifest(
+        resolver.build_fragment_master([(fmt, uri(fmt)) for fmt in videos], audio_uri, language, audio_codec),
+        max_height=max_height, quality=quality)
+    kept = resolver.variant_uris(draft)
+    videos = [fmt for fmt in videos if uri(fmt) in kept]
+
+    tracks = [(audio["url"], resolver.headers_for(info, audio))]
+    tracks += [(fmt["url"], resolver.headers_for(info, fmt)) for fmt in videos]
+    indexes = dict(pool.map(_index_file, tracks))
+    variants = [(fmt, uri(fmt)) for fmt in videos if indexes.get(fmt["url"])]
+    if not indexes.get(audio["url"]) or not variants:
+        log("separate picture and sound: {}; playing the single file instead".format(
+            "the sound file cannot be indexed" if not indexes.get(audio["url"]) else "no video file can be indexed"),
+            xbmc.LOGWARNING)
+        return None
+
+    out_dir = paths.manifest_directory()
+
+    def write(file_name, url):
+        init, segments = indexes[url]
+        with xbmcvfs.File(os.path.join(out_dir, file_name), "w") as handle:
+            handle.write(resolver.build_fmp4_playlist(url, init, segments))
+
+    write(audio_name, audio["url"])
+    for fmt, fmt_uri in variants:
+        write(os.path.basename(fmt_uri), fmt["url"])
+    master_name = name + ".m3u8"
+    with xbmcvfs.File(os.path.join(out_dir, master_name), "w") as handle:
+        handle.write(resolver.build_fragment_master(variants, audio_uri, language, audio_codec))
+    if _standby is not None:
+        _standby["names"].update([master_name, audio_name, *(os.path.basename(u) for _, u in variants)])
+    codecs = sorted({fmt["vcodec"].split(".")[0] for fmt, _ in variants})
+    top = max(variants, key=lambda pair: (min(pair[0].get("width") or pair[0]["height"], pair[0]["height"]),
+                                          pair[0].get("tbr") or 0))[0]
+    log("separate picture and sound: {} of {} video file(s) ({}, up to {}x{}) and {} sound, {} segments, "
+        "as HLS on loopback".format(len(variants), offered, "/".join(codecs), top.get("width") or "?",
+                                    top["height"], audio_codec, len(indexes[audio["url"]][1])))
+    return "{}/{}".format(base_url, master_name)
+
+
 def _build_audio_playlist(audio, out_dir, name, host=None):
     """Write an fMP4 audio media playlist for this video.
 
@@ -455,7 +567,7 @@ def _build_audio_playlist(audio, out_dir, name, host=None):
         log("BUG indexing the fMP4 audio ({}: {}); keeping YouTube's audio"
             .format(type(error).__name__, error), xbmc.LOGERROR)
         return None, None
-    playlist = resolver.build_fmp4_audio_playlist(audio_url, init, segments)
+    playlist = resolver.build_fmp4_playlist(audio_url, init, segments)
     audio_name = name + ".audio.m3u8"
     with xbmcvfs.File(os.path.join(out_dir, audio_name), "w") as handle:
         handle.write(playlist)

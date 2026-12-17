@@ -51,6 +51,10 @@ CACHE_SECONDS = 300
 BOT_RETRY_SECONDS = 5
 BOT_RETRY_CLIENTS = ("visionos", "ios_producer")
 BOT_CHECK_MESSAGE = 30343
+# Kinds of stream (pick_stream) that go to InputStream Adaptive, and those whose
+# manifest the plugin builds itself rather than rewrites.
+ADAPTIVE_KINDS = ("HLS", "DASH", stream_prep.POST_LIVE, stream_prep.SEPARATE)
+BUILT_KINDS = (stream_prep.POST_LIVE, stream_prep.SEPARATE)
 
 resolve_log = diag.logger("resolve")
 ytdlp_log = diag.logger("ytdlp")
@@ -306,8 +310,9 @@ def show_settings():
 
 def pick_stream(info):
     """(url, headers, kind): HLS, then DASH, then the fragments of a live stream that
-    has just ended (no url: stream_prep builds it), then a single file (with both
-    tracks, else audio). kind None when there is nothing to play."""
+    has just ended (no url: stream_prep builds it), then picture and sound as separate
+    files (Facebook's Full HD; no url either), then a single file (with both tracks,
+    else audio). kind None when there is nothing to play."""
     stream, headers = resolver.pick_hls(info)
     if stream:
         return stream, headers, "HLS"
@@ -317,6 +322,18 @@ def pick_stream(info):
     fragments = resolver.post_live_video(info)
     if fragments:
         return None, resolver.headers_for(info, fragments[0]), stream_prep.POST_LIVE
+    videos, _ = stream_prep.separate_tracks(ADDON, info)
+    if videos:
+        if kodiutil.inputstream_adaptive()[1]:
+            return None, resolver.headers_for(info, videos[0]), stream_prep.SEPARATE
+        # Without it Kodi would play the built manifest itself, in its lowest quality.
+        log("InputStream Adaptive is disabled: separate picture and sound skipped, playing the single file")
+    return pick_file(info)
+
+
+def pick_file(info):
+    """(url, headers, kind) of a single file -- with both tracks, else audio -- or
+    (None, None, None) when there is none or the settings rule them out."""
     if not ADDON.getSettingBool("allow_progressive"):
         return None, None, None
     stream, headers = resolver.pick_progressive(info)
@@ -358,10 +375,15 @@ def resolve_item(params, switches):
     stream, headers, kind = pick_stream(info)
     if not kind:
         return fail(30012)
-    if kind in ("HLS", "DASH", stream_prep.POST_LIVE):
+    if kind in ADAPTIVE_KINDS:
         warn_if_isa_disabled()
     video = video_id or info.get("id")
     stream, served_locally, subtitle = stream_prep.prepare(ADDON, info, stream, headers, kind, video)
+    if not stream and kind == stream_prep.SEPARATE:
+        # The files could not be indexed (stream_prep said why): the single file instead.
+        stream, headers, kind = pick_file(info)
+        if not kind:
+            return fail(30012)
     resolved = False
     try:
         if not stream:
@@ -373,7 +395,8 @@ def resolve_item(params, switches):
 
         log("play {} ({}): yt-dlp {} ({}), {}, manifest {}, subtitles {}, seek {}s, ready in {:.1f} s".format(
             video, info.get("extractor_key") or "?", ytdlp_version, ytdlp_source, kind,
-            "rewritten" if served_locally else ("as published" if kind in ("HLS", "DASH") else "-"),
+            ("built" if kind in BUILT_KINDS else "rewritten") if served_locally
+            else ("as published" if kind in ("HLS", "DASH") else "-"),
             (subtitle[0] + (" (auto)" if subtitle[2] else "")) if subtitle else "-", seek,
             time.monotonic() - STARTED))
         playback_diag.mark_playing(video, kind, served_locally, source=params.get("url") or url,
@@ -410,7 +433,7 @@ def warn_if_isa_disabled():
 
 def _list_item(info, stream, headers, kind, served_locally, subtitle_file, seek):
     """What Kodi plays: the stream, what InputStream Adaptive needs for it, subtitles, title, start position."""
-    adaptive = kind in ("HLS", "DASH", stream_prep.POST_LIVE)
+    adaptive = kind in ADAPTIVE_KINDS
     item = xbmcgui.ListItem(path=stream if adaptive else resolver.kodi_url(stream, headers))
     item.setContentLookup(False)
 

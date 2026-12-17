@@ -43,7 +43,7 @@ msgid "InputStream Adaptive 20 (Kodi 20 Nexus) opens no manifest without it, so 
 msgstr ""
 
 msgctxt "#30110"
-msgid "Picture & sound (YouTube)"
+msgid "Picture & sound (YouTube, Facebook)"
 msgstr ""
 
 msgctxt "#30111"
@@ -51,7 +51,7 @@ msgid "Maximum resolution"
 msgstr ""
 
 msgctxt "#30112"
-msgid "Variants above this height are removed from the manifest before InputStream Adaptive sees it. \"No limit\" leaves the choice to its adaptive logic."
+msgid "Variants above this height are removed from the manifest before InputStream Adaptive sees it; a portrait video counts by its shorter side, so 1080x1920 is 1080p. \"No limit\" leaves the choice to its adaptive logic."
 msgstr ""
 
 msgctxt "#30113"
@@ -83,7 +83,7 @@ msgid "Video codec"
 msgstr ""
 
 msgctxt "#30120"
-msgid "YouTube offers H.264 and VP9 up to 1080p and VP9 alone above it. \"H.264 only\" caps playback at 1080p; \"VP9 only\" needs hardware VP9 decoding. A choice that would leave nothing to play is ignored."
+msgid "YouTube offers H.264 and VP9 up to 1080p and VP9 alone above it. \"H.264 only\" caps playback at 1080p; \"VP9 only\" needs hardware VP9 decoding. A choice that would leave nothing to play is ignored. Facebook's Full HD comes in VP9 or AV1, so with \"H.264 only\" Facebook plays its 720p H.264 file."
 msgstr ""
 
 msgctxt "#30121"
@@ -112,6 +112,14 @@ msgstr ""
 
 msgctxt "#30127"
 msgid "As published"
+msgstr ""
+
+msgctxt "#30128"
+msgid "Allow AV1"
+msgstr ""
+
+msgctxt "#30129"
+msgid "Facebook sends some videos in Full HD only as AV1. Turn this on only if this device decodes AV1 in hardware; otherwise such videos play as 720p H.264. YouTube's streams have no AV1."
 msgstr ""
 
 msgctxt "#30140"
@@ -160,7 +168,7 @@ msgid "Rewrite YouTube's manifest (enables the settings below)"
 msgstr ""
 
 msgctxt "#30151"
-msgid "YouTube only: videos from other sites always play with their manifest as published, whatever is set here — the rewrite fixes YouTube's own quirks, which other sites do not have. The settings below work by rewriting YouTube's HLS master playlist and serving the copy from 127.0.0.1 to InputStream Adaptive. Switch this off to hand over YouTube's manifest as published, with one exception: YouTube's own subtitle list is still removed, because InputStream Adaptive fetching those subtitles gets the address blocked."
+msgid "YouTube, and Facebook's Full HD: videos from other sites always play with their manifest as published, whatever is set here. For YouTube the rewrite fixes its own quirks, which other sites do not have; Facebook's Full HD comes as separate picture and sound files, which the add-on puts together itself. The settings below work on that HLS master playlist, served from 127.0.0.1 to InputStream Adaptive. Switch this off to hand over YouTube's manifest as published, with one exception: YouTube's own subtitle list is still removed, because InputStream Adaptive fetching those subtitles gets the address blocked. Facebook then keeps every variant."
 msgstr ""
 
 msgctxt "#30152"

@@ -53,6 +53,13 @@ def init_range(head):
     return (0, end)
 
 
+def sidx_end(head):
+    """Where the sidx box ends in the file, when its header is in head (its body
+    need not be: a long video's index outgrows the usual head); else None."""
+    sidx = next((b for b in _boxes(head) if b[0] == "sidx"), None)
+    return sidx[1] + sidx[2] if sidx else None
+
+
 def parse_sidx(head):
     """Segments as [(start, size, duration_seconds), ...] from the sidx box.
 
